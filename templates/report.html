@@ -1,176 +1,97 @@
-
 <!doctype html>
 <html lang="en">
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Analysis Report — ProofPack AI</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Analysis report — ProofPack AI</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-
 <body>
-<div class="report-shell">
-
+  <div class="report-shell">
     <a class="back" href="/">← Back to workspace</a>
 
     <div class="report-top">
-        <div>
-            <div class="eyebrow">PROOFPACK AI / ANALYSIS REPORT</div>
-            <h1>Evidence review</h1>
-            <p class="muted">
-                A compact view of the evidence supporting this result.
-            </p>
-        </div>
-
-        <button class="btn primary" onclick="window.print()">
-            Print / Save PDF ↗
-        </button>
+      <div>
+        <div class="eyebrow">PROOFPACK AI / ANALYSIS REPORT</div>
+        <h1>Evidence review</h1>
+        <p class="muted">A compact view of the evidence supporting this result.</p>
+      </div>
+      <button class="btn primary" type="button" onclick="window.print()">Print / Save PDF ↗</button>
     </div>
 
     <div class="result-card">
-        <div>
-            <span class="eyebrow">CURRENT ASSESSMENT</span>
-
-            <h2 class="{{ 'green' if result.result == 'Eligible' else 'red' if result.result == 'Not Eligible' else 'amber' }}">
-                {{ result.result }}
-            </h2>
-
-            <p>{{ result.message }}</p>
-        </div>
-
-        <div class="big-number">
-            {{ result.selected | length }}
-            <small>/ 5 records selected</small>
-        </div>
+      <div>
+        <span class="eyebrow">CURRENT ASSESSMENT</span>
+        <h2 class="{% if result.result == 'Eligible' %}green{% elif result.result == 'Not Eligible' %}red{% else %}amber{% endif %}">{{ result.result }}</h2>
+        <p>{{ result.message }}</p>
+      </div>
+      <div class="big-number">{{ result.selected|length }}<small> / 5 records selected</small></div>
     </div>
 
     <div class="report-grid">
-
-        <!-- SELECTED EVIDENCE -->
-        <section class="panel">
-            <div class="eyebrow">SELECTED EVIDENCE</div>
-            <h3>Smallest evidence pack</h3>
-
-            {% if result.selected %}
-
-                {% for d in result.selected %}
-
-                <div class="evidence-row">
-                    <span class="check">✓</span>
-
-                    <div>
-                        <b>{{ d.original_name }}</b>
-                        <small>
-                            {{ d.doc_type }} · ID {{ d.id }}
-                        </small>
-                    </div>
-
-                    <a href="/document/{{ d.id }}" target="_blank">
-                        Open ↗
-                    </a>
-                </div>
-
-                {% endfor %}
-
-            {% else %}
-
-                <p>No records selected.</p>
-
-            {% endif %}
-
-            <p class="note">
-                The selector aims for the smallest set that covers all
-                configured rules, subject to a five-record maximum.
-            </p>
-        </section>
-
-        <!-- RULE BY RULE REVIEW -->
-        <section class="panel">
-            <div class="eyebrow">RULE-BY-RULE REVIEW</div>
-            <h3>What the records tell us</h3>
-
-            {% for c in result.checks %}
-
-            <div class="check-row">
-                <div>
-                    <b>{{ c.rule }}</b>
-                    <small>{{ c.detail }}</small>
-                </div>
-
-                <span class="state {{ 'ok' if c.status == 'Supported' else 'bad' if c.status == 'Not met' else 'warn' }}">
-                    {{ c.status }}
-                </span>
+      <section class="panel">
+        <div class="eyebrow">SELECTED EVIDENCE</div>
+        <h3>Smallest evidence pack</h3>
+        {% if result.selected %}
+          {% for d in result.selected %}
+            <div class="evidence-row">
+              <span class="check">✓</span>
+              <div>
+                <b>{{ d.original_name }}</b>
+                <small>{{ d.doc_type }} · ID {{ d.id }}</small>
+              </div>
+              <a href="{{ url_for('document', docid=d.id) }}" target="_blank" rel="noopener">Open ↗</a>
             </div>
+          {% endfor %}
+        {% else %}
+          <p>No records selected.</p>
+        {% endif %}
+        <p class="note">The selector aims for the smallest set that covers all configured rules, subject to a five-record maximum.</p>
+      </section>
 
-            {% endfor %}
-        </section>
-
+      <section class="panel">
+        <div class="eyebrow">RULE-BY-RULE REVIEW</div>
+        <h3>What the records tell us</h3>
+        {% for c in result.checks %}
+          <div class="check-row">
+            <div>
+              <b>{{ c.rule }}</b>
+              <small>{{ c.detail }}</small>
+            </div>
+            <span class="state {% if c.status == 'Supported' %}ok{% elif c.status == 'Not met' or c.status == 'Conflict' %}bad{% else %}warn{% endif %}">{{ c.status }}</span>
+          </div>
+        {% else %}
+          <p>No rule checks are available.</p>
+        {% endfor %}
+      </section>
     </div>
 
     <div class="disclaimer">
-        <b>Important review notice</b>
-
-        <p>
-            This is an evidence-assistance prototype. Text extraction
-            may be incomplete, and the system does not authenticate
-            certificates or replace an authorized human decision-maker.
-            Review the original records, issuer, dates, and applicable
-            policy before acting.
-        </p>
+      <b>Important review notice</b>
+      <p>This is an evidence-assistance prototype. Text extraction may be incomplete, and the system does not authenticate certificates or replace an authorized human decision-maker. Review the original records, issuer, dates, and applicable policy before acting.</p>
     </div>
 
     <div class="report-actions">
-        <a class="btn primary" href="/">
-            Start another review
-        </a>
-
-        <button class="btn ghost" onclick="downloadJSON()">
-            Download report JSON
-        </button>
+      <a class="btn primary" href="/">Start another review</a>
+      <button class="btn ghost" type="button" onclick="downloadJSON()">Download report JSON</button>
     </div>
+  </div>
 
-</div>
+  <script>
+    // report_data is prepared in app.py; no Python comprehension is evaluated by Jinja here.
+    const report = {{ report_data | tojson }};
 
-<!-- FIXED JAVASCRIPT REPORT DATA -->
-<script>
-const report = {
-    result: {{ result.result | tojson }},
-    checks: {{ result.checks | tojson }},
-    selected: [
-        {% for d in result.selected %}
-        {
-            id: {{ d.id | tojson }},
-            name: {{ d.original_name | tojson }}
-        }{% if not loop.last %},{% endif %}
-        {% endfor %}
-    ],
-    notice: {{ result.message | tojson }}
-};
-
-function downloadJSON() {
-
-    const jsonData = JSON.stringify(report, null, 2);
-
-    const blob = new Blob(
-        [jsonData],
-        { type: 'application/json' }
-    );
-
-    const url = URL.createObjectURL(blob);
-
-    const a = document.createElement('a');
-
-    a.href = url;
-    a.download = 'proofpack-report.json';
-
-    document.body.appendChild(a);
-    a.click();
-
-    document.body.removeChild(a);
-
-    URL.revokeObjectURL(url);
-}
-</script>
-
+    function downloadJSON() {
+      const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'proofpack-report.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+  </script>
 </body>
 </html>
