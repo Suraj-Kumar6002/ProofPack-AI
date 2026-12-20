@@ -276,36 +276,131 @@ def cleanup():
     if session.get("workspace_id")==wid: session["workspace_id"]=None
     return jsonify({"ok":True})
 
+def _run_ocr_on_image(image):
+    """OCR in English + Hindi when the Render image has the language packs."""
+    try:
+        import pytesseract
+        try:
+            return pytesseract.image_to_string(image, lang="eng+hin")
+        except Exception:
+            # Keep text extraction usable if the Hindi traineddata is not installed.
+            return pytesseract.image_to_string(image, lang="eng")
+    except Exception:
+        return ""
+
 def read_text(path,ext):
+    """Extract selectable PDF text first, then OCR scanned/image-only pages."""
     try:
         if ext=="txt":
-            with open(path,"r",encoding="utf-8",errors="ignore") as f: return f.read()
+            with open(path,"r",encoding="utf-8-sig",errors="ignore") as f:
+                return f.read()
         if ext=="pdf":
             from pypdf import PdfReader
-            return "\n".join((p.extract_text() or "") for p in PdfReader(path).pages)
-        if ext in {"png","jpg","jpeg"}:
+            pages=PdfReader(path).pages
+            extracted=[]
+            for page in pages:
+                extracted.append(page.extract_text() or "")
+            text="\n".join(extracted).strip()
+            # Scanned PDFs usually return no text (or only a few characters).
+            if len(re.sub(r"\s+", "", text)) >= 35:
+                return text
             try:
-                import pytesseract
+                import fitz
                 from PIL import Image
-                return pytesseract.image_to_string(Image.open(path))
-            except Exception: return ""
-    except Exception: return ""
+                import io
+                pdf=fitz.open(path)
+                ocr_pages=[]
+                for page in pdf:
+                    pix=page.get_pixmap(matrix=fitz.Matrix(2,2), alpha=False)
+                    image=Image.open(io.BytesIO(pix.tobytes("png")))
+                    ocr_pages.append(_run_ocr_on_image(image))
+                ocr_text="\n".join(ocr_pages).strip()
+                return ocr_text if len(ocr_text)>len(text) else text
+            except Exception:
+                return text
+        if ext in {"png","jpg","jpeg"}:
+            from PIL import Image
+            return _run_ocr_on_image(Image.open(path))
+    except Exception as exc:
+        app.logger.warning("Text extraction failed for %s: %s", os.path.basename(path), exc)
     return ""
 
 def extract_fields(text,filename):
+    """Conservative bilingual extraction: never infer eligibility from a course PDF."""
+    text=text or ""
     t=text.lower()
+    fn=filename.lower()
+
     def find(pattern,default=None):
-        m=re.search(pattern,text,re.I)
+        m=re.search(pattern,normalized,re.I|re.M)
         return m.group(1).strip() if m else default
-    typ="other"
-    for k,words in {"marksheet":["marksheet","percentage","result","marks"],"attendance":["attendance","present days"],"income":["income","annual income"],"enrollment":["enrollment","admission","student id"]}.items():
-        if any(w in t or w in filename.lower() for w in words):
-            typ=k
-            break
-    marks=find(r"(?:percentage|marks percentage|aggregate)\s*[:\-]?\s*(\d{1,3}(?:\.\d+)?)\s*%?")
-    attendance=find(r"attendance\s*[:\-]?\s*(\d{1,3}(?:\.\d+)?)\s*%?")
-    income=find(r"(?:annual income|family income|income)\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([\d,]+)")
-    return {"student_name":find(r"(?:student name|name)\s*[:\-]\s*([A-Za-z .'-]+)"),"roll_number":find(r"(?:roll number|roll no|registration no)\s*[:\-]\s*([A-Za-z0-9/-]+)"),"marks":float(marks) if marks else None,"attendance":float(attendance) if attendance else None,"income":int(income.replace(",","")) if income else None,"session":find(r"(?:academic session|session|year)\s*[:\-]\s*([A-Za-z0-9\-/ ]+)"),"document_type":typ,"raw_text":text[:20000]}
+
+    # Course/syllabus detection takes precedence over generic words such as marks,
+    # result, student, semester or admission that may appear in teaching material.
+    course_markers=("syllabus", "course outcomes", "course outcome", "unit-i", "unit ii",
+                    "unit-1", "unit 1", "credits", "lecture hours", "b.tech", "btech",
+                    "question paper", "subject code", "course code", "प्रश्न पत्र", "पाठ्यक्रम")
+    certificate_markers=("marksheet", "mark sheet", "statement of marks", "grade card",
+                         "transcript", "attendance certificate", "income certificate",
+                         "bonafide", "enrollment certificate", "admission certificate",
+                         "अंकपत्र", "अंक तालिका", "उपस्थिति प्रमाणपत्र", "आय प्रमाणपत्र")
+    is_course=any(w in t or w in fn for w in course_markers) and not any(w in t or w in fn for w in certificate_markers)
+
+    if is_course:
+        typ="course_material"
+    elif any(w in t or w in fn for w in ("attendance certificate", "attendance", "present days", "उपस्थिति", "हाजिरी")):
+        typ="attendance"
+    elif any(w in t or w in fn for w in ("income certificate", "annual income", "family income", "आय प्रमाणपत्र", "वार्षिक आय", "पारिवारिक आय")):
+        typ="income"
+    elif any(w in t or w in fn for w in ("enrollment certificate", "admission certificate", "bonafide", "enrollment no", "student status", "प्रवेश प्रमाणपत्र", "बोनाफाइड")):
+        typ="enrollment"
+    elif any(w in t or w in fn for w in ("marksheet", "mark sheet", "statement of marks", "grade card", "transcript", "percentage", "अंकपत्र", "अंक तालिका")):
+        typ="marksheet"
+    else:
+        typ="other"
+
+    # Normalize common Devanagari digits so bilingual labels can share patterns.
+    digit_map=str.maketrans("०१२३४५६७८९", "0123456789")
+    normalized=text.translate(digit_map)
+
+    marks=find(r"(?:percentage|marks\s*percentage|aggregate\s*percentage|प्राप्तांक\s*प्रतिशत|प्रतिशत|कुल\s*प्रतिशत)\s*[:=\-]?\s*(\d{1,3}(?:\.\d+)?)\s*%?")
+    obtained=find(r"(?:marks\s*obtained|obtained\s*marks|total\s*obtained|प्राप्तांक|प्राप्त\s*अंक)\s*[:=\-]?\s*(\d+(?:\.\d+)?)")
+    maximum=find(r"(?:maximum\s*marks|total\s*marks|max\.?\s*marks|पूर्णांक|कुल\s*अंक)\s*[:=\-]?\s*(\d+(?:\.\d+)?)")
+    if marks is None and obtained and maximum and float(maximum)>0:
+        marks=str(round(float(obtained)*100/float(maximum),2))
+
+    attendance=find(r"(?:attendance|उपस्थिति|हाजिरी)\s*(?:percentage|प्रतिशत)?\s*[:=\-]?\s*(\d{1,3}(?:\.\d+)?)\s*%")
+    if attendance is None:
+        present=find(r"(?:present\s*days|days\s*present|उपस्थित\s*दिन)\s*[:=\-]?\s*(\d+)")
+        total=find(r"(?:total\s*working\s*days|total\s*days|कुल\s*कार्य\s*दिवस|कुल\s*दिन)\s*[:=\-]?\s*(\d+)")
+        if present and total and int(total)>0 and int(present)<=int(total):
+            attendance=str(round(int(present)*100/int(total),2))
+
+    income=find(r"(?:annual\s*family\s*income|annual\s*income|family\s*income|वार्षिक\s*आय|पारिवारिक\s*आय|कुल\s*आय|आय)\s*[:=\-]?\s*(?:₹|rs\.?|inr)?\s*([\d,]+)")
+    if income is not None:
+        income=re.sub(r"[^0-9]", "", income)
+
+    # Explicit enrollment status only. A mere occurrence of 'admission' is not proof.
+    enrollment_valid=None
+    if re.search(r"\b(not\s+enrolled|enrollment\s+cancelled|admission\s+cancelled|inactive)\b|प्रवेश\s+निरस्त|नामांकन\s+रद्द", t, re.I):
+        enrollment_valid=False
+    elif re.search(r"\b(enrolled|currently\s+studying|admission\s+confirmed|active\s+student|bonafide\s+student)\b|नियमित\s+छात्र|प्रवेश\s+पुष्ट", t, re.I):
+        enrollment_valid=True
+
+    return {
+        "student_name":find(r"(?:student\s*name|name|विद्यार्थी\s*का\s*नाम|छात्र\s*का\s*नाम)\s*[:=\-]\s*([A-Za-z .'-]+|[^\n]{2,40})"),
+        "roll_number":find(r"(?:roll\s*(?:number|no\.?)|registration\s*no\.?|रोल\s*नंबर|अनुक्रमांक)\s*[:=\-]?\s*([A-Za-z0-9/-]+)"),
+        "marks":float(marks) if marks else None,
+        "marks_obtained":float(obtained) if obtained else None,
+        "maximum_marks":float(maximum) if maximum else None,
+        "attendance":float(attendance) if attendance else None,
+        "income":int(income) if income else None,
+        "enrollment_valid":enrollment_valid,
+        "session":find(r"(?:academic\s*session|session|year|शैक्षणिक\s*सत्र|सत्र)\s*[:=\-]\s*([A-Za-z0-9\-/ ]+|[^\n]+)"),
+        "document_type":typ,
+        "extraction_language":"Hindi/English mixed or English",
+        "raw_text":text[:20000]
+    }
 
 def load_docs(uid,wid):
     with db() as c:
@@ -324,20 +419,21 @@ def get_rules(uid,wid):
 
 def field_value(doc,key):
     e=doc["extracted"]
-    if key in ("marks","attendance","income"): return e.get(key)
-    if key=="enrollment": return doc["doc_type"] in ("enrollment","admission") or e.get("enrollment_valid") is True
+    if key in ("marks","attendance","income"):
+        return e.get(key)
+    if key=="enrollment":
+        # Unknown is None, not False. False is reserved for an explicit negative status.
+        return e.get("enrollment_valid")
     return e.get(key)
 
 def matches_rule(doc, rule):
+    # A course/syllabus file is never treated as eligibility proof just because it
+    # contains generic words such as marks, student, admission or semester.
+    if doc.get("doc_type")=="course_material":
+        return False
     if doc.get("doc_type") in rule.get("evidence", []):
         return True
-    value=field_value(doc,rule["key"])
-    if value is not None:
-        return True
-    if rule["key"]=="enrollment":
-        extracted_text=str(doc.get("extracted",{}).get("raw_text","")).lower()
-        return bool(re.search(r"\b(enrolled|enrollment|admission|student status)\b",extracted_text))
-    return False
+    return field_value(doc,rule["key"]) is not None
 
 def evaluate(value,op,target):
     if value is None: return None
@@ -352,7 +448,7 @@ def analyze(uid,wid):
     docs=load_docs(uid,wid)
     rules=get_rules(uid,wid)
     if not docs:
-        return {"result":"Insufficient Evidence","selected":[],"checks":[],"conflicts":[],"message":"Upload records or load the demo case to run an analysis."}
+        return {"result":"Insufficient Evidence","selected":[],"checks":[],"conflicts":[],"message":"Upload eligibility records such as marksheets, attendance certificates, income certificates and enrollment proof."}
     selected=None
     for n in range(1,min(5,len(docs))+1):
         for combo in itertools.combinations(docs,n):
@@ -361,7 +457,8 @@ def analyze(uid,wid):
                 break
         if selected is not None: break
     if selected is None:
-        selected=sorted(docs,key=lambda d:sum(matches_rule(d,r) for r in rules),reverse=True)[:5]
+        relevant=[d for d in docs if any(matches_rule(d,r) for r in rules)]
+        selected=sorted(relevant,key=lambda d:sum(matches_rule(d,r) for r in rules),reverse=True)[:5]
     checks=[]
     for r in rules:
         evidence=[d for d in docs if matches_rule(d,r)]
@@ -392,7 +489,9 @@ def analyze(uid,wid):
     elif any(x["status"] in ("Missing evidence","Needs review") for x in checks): result="Insufficient Evidence"
     elif any(x["status"]=="Not met" for x in checks): result="Not Eligible"
     else: result="Eligible"
-    return {"result":result,"selected":selected,"checks":checks,"conflicts":conflicts,"message":"Decision is evidence-assisted. Verify original documents and issuing authorities before any official action."}
+    all_course=bool(docs) and all(d.get("doc_type")=="course_material" for d in docs)
+    message=("The uploaded files appear to be course/subject material, not eligibility certificates. Upload the required student records to continue." if all_course else "Decision is evidence-assisted. Verify original documents and issuing authorities before any official action.")
+    return {"result":result,"selected":selected,"checks":checks,"conflicts":conflicts,"message":message}
 
 @app.route("/")
 @login_required
@@ -426,7 +525,12 @@ def upload():
         f.save(path)
         raw=read_text(path,ext)
         fields=extract_fields(raw,original)
-        status="Text extracted" if raw.strip() else "Needs manual review"
+        if fields["document_type"]=="course_material":
+            status="Course material — not eligibility evidence"
+        elif raw.strip():
+            status="Text extracted — review values"
+        else:
+            status="No readable text — OCR/manual review needed"
         with db() as c:
             c.execute("INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?)",(did,uid,wid,os.path.basename(path),original,fields["document_type"],json.dumps(fields),status,now()))
     flash("Upload complete. Review extracted values and run analysis.","success")
