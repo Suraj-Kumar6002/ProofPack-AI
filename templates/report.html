@@ -80,6 +80,8 @@
   <script>
     // report_data is prepared in app.py; no Python comprehension is evaluated by Jinja here.
     const report = {{ report_data | tojson }};
+    window.PROOFPACK_WORKSPACE = {{ workspace_id | tojson }};
+    window.addEventListener('pagehide', () => { if (!window.PROOFPACK_WORKSPACE) return; const data = new FormData(); data.append('workspace_id', window.PROOFPACK_WORKSPACE); navigator.sendBeacon('/cleanup', data); });
 
     function downloadJSON() {
       const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
