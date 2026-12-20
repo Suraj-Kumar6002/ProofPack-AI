@@ -256,7 +256,7 @@ def extract_fields(text,filename):
  marks=find(r"(?:percentage|marks percentage|aggregate)\s*[:\-]?\s*(\d{1,3}(?:\.\d+)?)\s*%?")
  attendance=find(r"attendance\s*[:\-]?\s*(\d{1,3}(?:\.\d+)?)\s*%?")
  income=find(r"(?:annual income|family income|income)\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([\d,]+)")
- return {"student_name":find(r"(?:student name|name)\s*[:\-]\s*([A-Za-z .'-]+)"),"roll_number":find(r"(?:roll number|roll no|registration no)\s*[:\-]\s*([A-Za-z0-9/-]+)"),"marks":float(marks) if marks else None,"attendance":float(attendance) if attendance else None,"income":int(income.replace(",","")) if income else None,"session":find(r"(?:academic session|session|year)\s*[:\-]\s*([A-Za-z0-9\-/ ]+)"),"document_type":typ}
+ return {"student_name":find(r"(?:student name|name)\s*[:\-]\s*([A-Za-z .'-]+)"),"roll_number":find(r"(?:roll number|roll no|registration no)\s*[:\-]\s*([A-Za-z0-9/-]+)"),"marks":float(marks) if marks else None,"attendance":float(attendance) if attendance else None,"income":int(income.replace(",","")) if income else None,"session":find(r"(?:academic session|session|year)\s*[:\-]\s*([A-Za-z0-9\-/ ]+)"),"document_type":typ,"raw_text":text[:20000]}
 
 def load_docs(uid,wid):
  with db() as c: rows=c.execute("SELECT * FROM documents WHERE user_id=? AND workspace_id=? ORDER BY created DESC",(uid,wid)).fetchall()
@@ -272,7 +272,24 @@ def field_value(doc,key):
  if key in ("marks","attendance","income"): return e.get(key)
  if key=="enrollment": return doc["doc_type"] in ("enrollment","admission") or e.get("enrollment_valid") is True
  return e.get(key)
-def matches_rule(doc,rule): return doc["doc_type"] in rule.get("evidence",[]) or rule["key"] in json.dumps(doc["extracted"]).lower()
+def matches_rule(doc, rule):
+ # Match only a genuinely relevant document or a field with an extracted value.
+ # The previous implementation searched the serialized JSON for the field name;
+ # because every extracted record contains keys such as "marks": null, unrelated
+ # PDFs were incorrectly treated as evidence.
+ if doc.get("doc_type") in rule.get("evidence", []):
+  return True
+
+ value = field_value(doc, rule["key"])
+ if value is not None:
+  return True
+
+ # Enrollment documents may state validity as plain text even when the document
+ # type could not be inferred from the filename.
+ if rule["key"] == "enrollment":
+  extracted_text = str(doc.get("extracted", {}).get("raw_text", "")).lower()
+  return bool(re.search(r"\\b(enrolled|enrollment|admission|student status)\\b", extracted_text))
+ return False
 def evaluate(value,op,target):
  if value is None: return None
  try:
