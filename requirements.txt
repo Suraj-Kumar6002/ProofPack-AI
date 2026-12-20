@@ -4,3 +4,4 @@ pypdf==5.1.0
 Pillow==11.0.0
 pytesseract==0.3.13
 gunicorn==23.0.0
+PyMuPDF==1.25.1
