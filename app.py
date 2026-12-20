@@ -1,7 +1,7 @@
 import os, re, json, sqlite3, uuid, itertools
 from datetime import datetime, timedelta
 from functools import wraps
-from flask import Flask, render_template, request, redirect, url_for, flash, send_file, jsonify, session, abort
+from flask import Flask, render_template, render_template_string, request, redirect, url_for, flash, send_file, jsonify, session, abort
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -10,7 +10,25 @@ UPLOAD=os.path.join(BASE,"uploads")
 os.makedirs(UPLOAD,exist_ok=True)
 DB=os.environ.get("DATABASE_PATH",os.path.join(BASE,"proofpack.db"))
 ALLOWED={"pdf","png","jpg","jpeg","txt"}
-app=Flask(__name__)
+# Locate templates whether the project is deployed from the repository root
+# or from a nested project folder.
+TEMPLATE_CANDIDATES = [
+    os.path.join(BASE, "templates"),
+    os.path.join(BASE, "proofpack_updated", "templates"),
+]
+TEMPLATE_DIR = next(
+    (folder for folder in TEMPLATE_CANDIDATES if os.path.isdir(folder)),
+    os.path.join(BASE, "templates")
+)
+STATIC_CANDIDATES = [
+    os.path.join(BASE, "static"),
+    os.path.join(BASE, "proofpack_updated", "static"),
+]
+STATIC_DIR = next(
+    (folder for folder in STATIC_CANDIDATES if os.path.isdir(folder)),
+    os.path.join(BASE, "static")
+)
+app=Flask(__name__, template_folder=TEMPLATE_DIR, static_folder=STATIC_DIR)
 app.secret_key=os.environ.get("SECRET_KEY") or "development-only-change-this-secret"
 app.config.update(MAX_CONTENT_LENGTH=15*1024*1024, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE","1") == "1", PERMANENT_SESSION_LIFETIME=timedelta(days=7))
 
@@ -101,6 +119,78 @@ def maintenance():
   try: cleanup_expired()
   except Exception: app.logger.exception("Expiry cleanup failed")
 
+def render_auth_page(template_name, fallback_html, **context):
+ """Render the real template when present; otherwise show a usable auth form."""
+ try:
+  return render_template(template_name, **context)
+ except Exception as exc:
+  # Only fall back for a missing authentication template. Other template
+  # errors should remain visible in the Render logs for diagnosis.
+  from jinja2 import TemplateNotFound
+  if isinstance(exc, TemplateNotFound):
+   return render_template_string(fallback_html, **context)
+  raise
+
+LOGIN_FALLBACK = """
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Login | ProofPack AI</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;
+font-family:Arial,sans-serif;background:#edf3f0;color:#172b24;padding:20px}
+.card{width:min(440px,100%);background:#fff;padding:38px;border-radius:18px;
+box-shadow:0 15px 45px #12382a18}h1{margin:0 0 8px}p{color:#66736d}
+label{display:block;margin:18px 0 7px;font-size:14px}input{width:100%;padding:13px;
+border:1px solid #cbd6d0;border-radius:8px;font-size:16px}
+button{width:100%;margin-top:24px;padding:14px;border:0;border-radius:9px;
+background:#07543d;color:white;font-weight:bold;cursor:pointer}
+a{color:#07543d}.msg{padding:10px;background:#fff2e9;border-radius:7px;margin:10px 0}
+</style></head><body><main class="card"><h1>Welcome back</h1>
+<p>Sign in to your ProofPack AI workspace.</p>
+{% for category,message in get_flashed_messages(with_categories=true) %}
+<div class="msg">{{ message }}</div>{% endfor %}
+<form method="post" action="{{ url_for('login') }}">
+<label for="identity">Email or User ID</label>
+<input id="identity" name="identity" autocomplete="username" required>
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required>
+<button type="submit">Log in</button></form>
+<p>Don't have an account? <a href="{{ url_for('signup') }}">Create account</a></p>
+</main></body></html>
+"""
+
+SIGNUP_FALLBACK = """
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Create Account | ProofPack AI</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;
+font-family:Arial,sans-serif;background:#edf3f0;color:#172b24;padding:20px}
+.card{width:min(460px,100%);background:#fff;padding:38px;border-radius:18px;
+box-shadow:0 15px 45px #12382a18}h1{margin:0 0 8px}p{color:#66736d}
+label{display:block;margin:15px 0 7px;font-size:14px}input{width:100%;padding:12px;
+border:1px solid #cbd6d0;border-radius:8px;font-size:16px}
+button{width:100%;margin-top:22px;padding:14px;border:0;border-radius:9px;
+background:#07543d;color:white;font-weight:bold;cursor:pointer}
+a{color:#07543d}.msg{padding:10px;background:#fff2e9;border-radius:7px;margin:10px 0}
+</style></head><body><main class="card"><h1>Create Account</h1>
+<p>Register your private ProofPack AI workspace.</p>
+{% for category,message in get_flashed_messages(with_categories=true) %}
+<div class="msg">{{ message }}</div>{% endfor %}
+<form method="post" action="{{ url_for('signup') }}">
+<label for="name">Full name</label><input id="name" name="name" autocomplete="name" required>
+<label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" required>
+<label for="username">User ID</label><input id="username" name="username" autocomplete="username" required>
+<label for="phone">Phone number</label><input id="phone" name="phone" type="tel">
+<label for="password">Password (at least 8 characters)</label>
+<input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+<label for="confirm_password">Confirm password</label>
+<input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="8" required>
+<button type="submit">Create account</button></form>
+<p>Already registered? <a href="{{ url_for('login') }}">Log in</a></p>
+</main></body></html>
+"""
+
 @app.route("/signup",methods=["GET","POST"])
 def signup():
  if session.get("user_id"): return redirect(url_for("index"))
@@ -113,7 +203,7 @@ def signup():
     with db() as c: c.execute("INSERT INTO users VALUES(?,?,?,?,?,?,?)",(str(uuid.uuid4()),name,email,username,phone,generate_password_hash(password),now()))
     flash("Account created. Please log in.","success"); return redirect(url_for("login"))
    except sqlite3.IntegrityError: flash("That email or User ID is already registered.","error")
- return render_template("signup.html")
+ return render_auth_page("signup.html", SIGNUP_FALLBACK)
 
 @app.route("/login",methods=["GET","POST"])
 def login():
@@ -125,7 +215,7 @@ def login():
    session.clear(); session.permanent=True; session["user_id"]=user["id"]; session["user_name"]=user["name"]
    return redirect(url_for("index"))
   flash("Invalid User ID/email or password.","error")
- return render_template("login.html")
+ return render_auth_page("login.html", LOGIN_FALLBACK)
 
 @app.route("/logout",methods=["POST"])
 @login_required
